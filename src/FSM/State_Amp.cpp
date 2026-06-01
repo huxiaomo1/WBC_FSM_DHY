@@ -303,6 +303,10 @@ FSMStateName State_AMP::checkChange()
         throw std::runtime_error("exit..");
         return FSMStateName::PASSIVE;
     }
+    else if (_lowState->userCmd == UserCommand::R1_LEFT)
+    {
+        return FSMStateName::PARKOUR;
+    }
     else if (_lowState->userCmd == UserCommand::R2_UP)
     {
         if(!_high_speed_mode)

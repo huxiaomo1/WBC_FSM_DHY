@@ -23,6 +23,9 @@
 #include "control/ControlFrame.h"
 #include "control/CtrlComponents.h"
 #include "interface/IOSDK.h"
+#ifdef HAS_REALSENSE2
+#include "FSM/realsense.h"
+#endif
 
 bool running = true;  
 
@@ -55,9 +58,17 @@ int main(int argc, char **argv) {
     ctrlPlat = CtrlPlatform::REALROBOT;
 
     CtrlComponents *ctrlComp = new CtrlComponents(ioInter);
+    dynamic_cast<IOSDK*>(ioInter)->setCtrlComp(ctrlComp);
     ctrlComp->ctrlPlatform = ctrlPlat;
     ctrlComp->dt = 0.02;
     ctrlComp->running = &running;
+
+#ifdef HAS_REALSENSE2
+    if (ctrlPlat == CtrlPlatform::REALROBOT) {
+        ctrlComp->realsense = new RealSense(ctrlComp);
+        // Camera will be started when entering Parkour state
+    }
+#endif
 
     ControlFrame ctrlFrame(ctrlComp);
     signal(SIGINT, ShutDown);
@@ -67,6 +78,12 @@ int main(int argc, char **argv) {
         ctrlFrame.run();
     }
 
+#ifdef HAS_REALSENSE2
+    if (ctrlComp->realsense) {
+        ctrlComp->realsense->stop();
+        delete ctrlComp->realsense;
+    }
+#endif
     delete ctrlComp;
     return 0;
 }

@@ -259,6 +259,9 @@ FSMStateName State_Loco::checkChange()
     else if(_lowState->userCmd == UserCommand::R2_A){
         return FSMStateName::AMP;
     }
+    else if(_lowState->userCmd == UserCommand::R1_LEFT){
+        return FSMStateName::PARKOUR;
+    }
     else{  
         return FSMStateName::LOCO;
     }

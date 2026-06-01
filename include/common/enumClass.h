@@ -62,6 +62,7 @@ enum class FSMStateName{
     WBCleft,
     WBCright,
     AMP,
+    PARKOUR,
 };
 
 #endif  // ENUMCLASS_H

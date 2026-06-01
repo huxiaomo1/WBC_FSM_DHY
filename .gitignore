@@ -46,6 +46,11 @@ Thumbs.db
 # ONNX Runtime libraries (users need to download separately)
 onnxruntime-linux-x64-1.22.0/
 onnxruntime-linux-aarch64-1.22.0/
+*.tgz
+
+# Unitree SDK and Mujoco simulation
+unitree_sdk2/
+unitree_mujoco/
 
 # Model files (optional - uncomment if models are too large)
 # model/**/*.onnx

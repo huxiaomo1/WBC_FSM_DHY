@@ -1,0 +1,12 @@
+{
+    "actor_model_path": "model/parkour/actor.onnx",
+    "encoder_model_path": "model/parkour/0-depth_encoder.onnx",
+    "vx_limit_min": -0.5,
+    "vx_limit_max": 1.0,
+    "vy_limit_min": -0.3,
+    "vy_limit_max": 0.3,
+    "wyaw_limit_min": -0.2,
+    "wyaw_limit_max": 0.2,
+    "safe_projgravity_threshold": 0.5,
+    "cmd_smoothes": 0.95
+}

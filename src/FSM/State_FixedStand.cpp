@@ -66,6 +66,10 @@ FSMStateName State_FixedStand::checkChange(){
     {
         return FSMStateName::AMP;
     }
+    else if (_lowState->userCmd == UserCommand::R1_LEFT)
+    {
+        return FSMStateName::PARKOUR;
+    }
     else if(_lowState->userCmd == UserCommand::SELECT){
         throw std::runtime_error("exit..");
         return FSMStateName::PASSIVE;

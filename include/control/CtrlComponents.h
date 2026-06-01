@@ -7,7 +7,10 @@
 #include "interface/CmdPanel.h"
 #include <string>
 #include <iostream>
+#include <vector>
+#include <mutex>
 
+class RealSense;
 
 struct CtrlComponents{
 public:
@@ -30,8 +33,15 @@ public:
     bool exitFlag;
     CtrlPlatform ctrlPlatform;
 
+    // Depth image buffer (32x18 = 576 floats per frame)
+    std::vector<float> depth_image;
+    std::mutex depth_mutex;
+
+    // RealSense camera (owned by main, started/stopped by Parkour state)
+    RealSense *realsense = nullptr;
+
     void sendRecv(){
-        ioInter->sendRecv(lowCmd, lowState);  
+        ioInter->sendRecv(lowCmd, lowState);
     }
 
 

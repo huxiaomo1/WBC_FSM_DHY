@@ -7,6 +7,7 @@
 #include "FSM/State_Loco.h"
 #include "FSM/State_Amp.h"
 #include "FSM/State_WBC.h"
+#include "FSM/State_Parkour.h"
 #include "common/enumClass.h"
 #include "control/CtrlComponents.h"
 
@@ -17,13 +18,15 @@ struct FSMStateList{
     State_Loco *loco;
     State_WBC *wbc;
     State_AMP *amp;
+    State_Parkour *parkour;
     void deletePtr(){
         delete invalid;
         delete passive;
         delete fixedStand;
         delete loco;
         delete wbc;
-        delete amp; 
+        delete amp;
+        delete parkour;
     }
 };
 

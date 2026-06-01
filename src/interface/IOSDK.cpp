@@ -1,7 +1,9 @@
 #include "interface/IOSDK.h"
+#include "control/CtrlComponents.h"
 #include <stdio.h>
 #include <iostream>
-
+#include <thread>
+#include <unitree/idl/ros2/PointCloud2_.hpp>
 uint32_t crc32_core(uint32_t *ptr, uint32_t len)
 {
     unsigned int xbit = 0;
@@ -34,10 +36,47 @@ uint32_t crc32_core(uint32_t *ptr, uint32_t len)
     return CRC32;
 }
 
-IOSDK::IOSDK()
+IOSDK::IOSDK(CtrlComponents *ctrlComp)
+    : _ctrlComp(ctrlComp)
 {
     // ChannelFactory::Instance()->Init(0, "eth0"); // eth0 for real robot
     ChannelFactory::Instance()->Init(1, "lo"); // lo for simulation
+
+    // Release existing motion service to avoid control conflicts on real robot.
+    msc_ = std::make_shared<unitree::robot::b2::MotionSwitcherClient>();
+    msc_->SetTimeout(5.0f);
+    msc_->Init();
+    bool release_ok = false;
+    std::string form;
+    std::string name;
+    for (int attempt = 0; attempt < 20; ++attempt)
+    {
+        int32_t check_ret = msc_->CheckMode(form, name);
+        std::cout << "[INFO] CheckMode ret=" << check_ret << " form=" << form << " name=" << name << std::endl;
+        if (name.empty())
+        {
+            release_ok = true;
+            break;
+        }
+        int32_t rel_ret = msc_->ReleaseMode();
+        if (rel_ret != 0)
+        {
+            std::cout << "[WARN] ReleaseMode failed (ret=" << rel_ret << "), retrying..." << std::endl;
+        }
+        else
+        {
+            std::cout << "[INFO] ReleaseMode succeeded." << std::endl;
+        } 
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (release_ok)
+    {
+        std::cout << "Motion control service shutdown successfully." << std::endl;
+    }
+    else
+    {
+        std::cout << "[WARN] Motion service may still be active after retries." << std::endl;
+    }
 
     lowcmd_publisher_.reset(new ChannelPublisher<LowCmd_>(HG_CMD_TOPIC));
     lowcmd_publisher_->InitChannel();
@@ -45,10 +84,24 @@ IOSDK::IOSDK()
     lowstate_subscriber_.reset(new ChannelSubscriber<LowState_>(HG_STATE_TOPIC));
     lowstate_subscriber_->InitChannel(std::bind(&IOSDK::LowStateHandler, this, std::placeholders::_1), 1);
 
+    // Depth camera subscriber (PointCloud2)
+    depth_subscriber_.reset(new ChannelSubscriber<sensor_msgs::msg::dds_::PointCloud2_>("rt/camera/processed_depth_cloud"));
+    depth_subscriber_->InitChannel(std::bind(&IOSDK::DepthHandler, this, std::placeholders::_1), 1);
+    std::cout << "[IOSDK] Subscribed to rt/camera/processed_depth_cloud" << std::endl;
+
+    // Torso IMU subscriber
+    torso_imu_subscriber_.reset(new ChannelSubscriber<unitree_hg::msg::dds_::IMUState_>(HG_IMU_TORSO));
+    torso_imu_subscriber_->InitChannel(std::bind(&IOSDK::TorsoImuHandler, this, std::placeholders::_1), 1);
+    std::cout << "[IOSDK] Subscribed to " << HG_IMU_TORSO << std::endl;
+
     counter_ = 0;
     userCmd_ = UserCommand::NONE;
     userValue_.setZero();
-    mode_machine_ = 0;
+    mode_machine_ = 5;  // G1 29dof robot type
+    release_ok_ = release_ok;
+    low_state_ready_ = false;
+    lowstate_valid_counter_ = 0;
+    start_block_warned_ = false;
 }
 
 void IOSDK::sendRecv(const LowlevelCmd *cmd, LowlevelState *state)
@@ -84,6 +137,14 @@ void IOSDK::sendRecv(const LowlevelCmd *cmd, LowlevelState *state)
         state->imu.gyroscope[i] = _lowState.imu.gyroscope[i];
     }
     state->imu.quaternion[3] = _lowState.imu.quaternion[3];
+
+    for (int i = 0; i < 3; i++)
+    {
+        state->sec_imu.quaternion[i] = _lowState.sec_imu.quaternion[i];
+        state->sec_imu.accelerometer[i] = _lowState.sec_imu.accelerometer[i];
+        state->sec_imu.gyroscope[i] = _lowState.sec_imu.gyroscope[i];
+    }
+    state->sec_imu.quaternion[3] = _lowState.sec_imu.quaternion[3];
 
     state->userCmd = userCmd_;
     state->userValue = userValue_;
@@ -189,4 +250,42 @@ void IOSDK::LowStateHandler(const void *message)
     userValue_.ly = gamepad_.ly;
     userValue_.rx = -gamepad_.rx;
     userValue_.ry = gamepad_.ry;
+}
+
+void IOSDK::DepthHandler(const void *message)
+{
+    if (!_ctrlComp) return;
+
+    const auto &msg = *static_cast<const sensor_msgs::msg::dds_::PointCloud2_ *>(message);
+    int width = msg.width();
+    int height = msg.height();
+    int data_size = width * height;
+
+    if (data_size <= 0) return;
+
+    std::vector<float> depth(data_size);
+    std::memcpy(depth.data(), msg.data().data(), data_size * sizeof(float));
+
+    {
+        std::lock_guard<std::mutex> lock(_ctrlComp->depth_mutex);
+        _ctrlComp->depth_image = std::move(depth);
+    }
+}
+
+void IOSDK::TorsoImuHandler(const void *message)
+{
+    const auto &msg = *static_cast<const unitree_hg::msg::dds_::IMUState_ *>(message);
+
+    _lowState.sec_imu.gyroscope[0] = msg.gyroscope()[0];
+    _lowState.sec_imu.gyroscope[1] = msg.gyroscope()[1];
+    _lowState.sec_imu.gyroscope[2] = msg.gyroscope()[2];
+
+    _lowState.sec_imu.quaternion[0] = msg.quaternion()[0];
+    _lowState.sec_imu.quaternion[1] = msg.quaternion()[1];
+    _lowState.sec_imu.quaternion[2] = msg.quaternion()[2];
+    _lowState.sec_imu.quaternion[3] = msg.quaternion()[3];
+
+    _lowState.sec_imu.accelerometer[0] = msg.accelerometer()[0];
+    _lowState.sec_imu.accelerometer[1] = msg.accelerometer()[1];
+    _lowState.sec_imu.accelerometer[2] = msg.accelerometer()[2];
 }

@@ -66,6 +66,7 @@ struct IMU
 struct LowlevelState
 {
     IMU imu;
+    IMU sec_imu;    // torso IMU (rt/secondary_imu)
     MotorState motorState[29];
     UserCommand userCmd;
     UserValue userValue;

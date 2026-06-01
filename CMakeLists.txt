@@ -11,6 +11,14 @@ find_package(Boost)
 find_package(nlohmann_json 3.7.3 REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(unitree_sdk2 REQUIRED)
+find_package(OpenCV REQUIRED)
+
+# librealsense2
+find_library(REALSENSE2_LIB realsense2)
+set(REALSENSE2_INCLUDE_DIR /usr/include/librealsense2)
+if(NOT REALSENSE2_LIB)
+    message(WARNING "librealsense2 not found — RealSense camera support disabled")
+endif()
 
 set(ONNXRUNTIME_ROOT ${PROJECT_SOURCE_DIR}/onnxruntime-linux-x64-1.22.0)
 # set(ONNXRUNTIME_ROOT ${PROJECT_SOURCE_DIR}/onnxruntime-linux-aarch64-1.22.0)
@@ -23,6 +31,7 @@ include_directories(
     ${Boost_INCLUDE_DIRS}
     ${CUDA_INCLUDE_DIRS}
     ${OpenSSL_INCLUDE_DIR}
+    ${OpenCV_INCLUDE_DIRS}
 )
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -pthread")
@@ -47,4 +56,17 @@ target_link_libraries(wbc_fsm PRIVATE
     nlohmann_json::nlohmann_json
     Eigen3::Eigen
     ${Boost_LIBRARIES}
+    ${OpenCV_LIBS}
 )
+if(REALSENSE2_LIB)
+    target_link_libraries(wbc_fsm PRIVATE ${REALSENSE2_LIB})
+    target_compile_definitions(wbc_fsm PRIVATE HAS_REALSENSE2)
+
+    add_executable(test_realsense
+        src/test_realsense.cpp
+        src/FSM/realsense.cpp
+    )
+    target_include_directories(test_realsense PRIVATE include)
+    target_link_libraries(test_realsense PRIVATE ${REALSENSE2_LIB} pthread ${OpenCV_LIBS} tiff)
+    target_compile_definitions(test_realsense PRIVATE HAS_REALSENSE2)
+endif()
