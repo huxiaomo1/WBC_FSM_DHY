@@ -13,11 +13,14 @@ find_package(Eigen3 REQUIRED)
 find_package(unitree_sdk2 REQUIRED)
 find_package(OpenCV REQUIRED)
 
-# librealsense2
-find_library(REALSENSE2_LIB realsense2)
-set(REALSENSE2_INCLUDE_DIR /usr/include/librealsense2)
-if(NOT REALSENSE2_LIB)
-    message(WARNING "librealsense2 not found — RealSense camera support disabled")
+option(ENABLE_REALSENSE "Build physical RealSense depth-camera support" OFF)
+if(ENABLE_REALSENSE)
+    find_library(REALSENSE2_LIB realsense2)
+    find_path(REALSENSE2_INCLUDE_DIR librealsense2/rs.hpp)
+    if(NOT REALSENSE2_LIB OR NOT REALSENSE2_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "ENABLE_REALSENSE=ON, but librealsense2 was not found")
+    endif()
 endif()
 
 set(ONNXRUNTIME_ROOT ${PROJECT_SOURCE_DIR}/onnxruntime-linux-x64-1.22.0)
@@ -58,7 +61,8 @@ target_link_libraries(wbc_fsm PRIVATE
     ${Boost_LIBRARIES}
     ${OpenCV_LIBS}
 )
-if(REALSENSE2_LIB)
+if(ENABLE_REALSENSE)
+    target_include_directories(wbc_fsm PRIVATE ${REALSENSE2_INCLUDE_DIR})
     target_link_libraries(wbc_fsm PRIVATE ${REALSENSE2_LIB})
     target_compile_definitions(wbc_fsm PRIVATE HAS_REALSENSE2)
 
@@ -66,7 +70,10 @@ if(REALSENSE2_LIB)
         src/test_realsense.cpp
         src/FSM/realsense.cpp
     )
-    target_include_directories(test_realsense PRIVATE include)
+    target_include_directories(test_realsense PRIVATE
+        include
+        ${REALSENSE2_INCLUDE_DIR}
+    )
     target_link_libraries(test_realsense PRIVATE ${REALSENSE2_LIB} pthread ${OpenCV_LIBS} tiff)
     target_compile_definitions(test_realsense PRIVATE HAS_REALSENSE2)
 endif()

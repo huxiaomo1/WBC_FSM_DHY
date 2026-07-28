@@ -1,6 +1,8 @@
 #ifdef HAS_REALSENSE2
 #include "FSM/realsense.h"
 #include "control/CtrlComponents.h"
+#include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <cstring>
 #include <opencv2/opencv.hpp>
@@ -19,8 +21,23 @@ RealSense::~RealSense()
 bool RealSense::start()
 {
     if (_running.load()) return true;
+
+    // A finished std::thread remains joinable until it is joined. Replacing a
+    // joinable thread object calls std::terminate(), so always reap a stale
+    // worker before starting a new camera session.
+    if (_thread.joinable()) {
+        _thread.join();
+    }
+
     _running.store(true);
-    _thread = std::thread(&RealSense::_run, this);
+    try {
+        _thread = std::thread(&RealSense::_run, this);
+    } catch (const std::system_error &e) {
+        _running.store(false);
+        std::cerr << "[RealSense] Failed to create worker thread: "
+                  << e.what() << std::endl;
+        return false;
+    }
     return true;
 }
 
@@ -34,6 +51,7 @@ void RealSense::stop()
 
 void RealSense::_run()
 {
+    try {
     rs2::pipeline pipe;
     rs2::config cfg;
     cfg.enable_stream(RS2_STREAM_DEPTH,
@@ -130,10 +148,27 @@ void RealSense::_run()
         {
             std::lock_guard<std::mutex> lock(_ctrlComp->depth_mutex);
             _ctrlComp->depth_image = std::move(out);
+            _ctrlComp->depth_source_timestamp_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+            ++_ctrlComp->depth_sequence;
         }
     }
 
     pipe.stop();
     std::cout << "[RealSense] Pipeline stopped." << std::endl;
+    } catch (const rs2::error &e) {
+        std::cerr << "[RealSense] Pipeline error: " << e.what() << std::endl;
+    } catch (const cv::Exception &e) {
+        std::cerr << "[RealSense] Depth processing error: "
+                  << e.what() << std::endl;
+    } catch (const std::exception &e) {
+        std::cerr << "[RealSense] Worker error: " << e.what() << std::endl;
+    } catch (...) {
+        std::cerr << "[RealSense] Worker stopped because of an unknown error."
+                  << std::endl;
+    }
+    _running.store(false);
 }
 #endif

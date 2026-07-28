@@ -1,9 +1,42 @@
 #include "interface/IOSDK.h"
 #include "control/CtrlComponents.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <stdio.h>
 #include <iostream>
+#include <string>
 #include <thread>
 #include <unitree/idl/ros2/PointCloud2_.hpp>
+
+namespace
+{
+constexpr std::size_t kDepthWidth = 32;
+constexpr std::size_t kDepthHeight = 18;
+constexpr std::size_t kDepthElementCount = kDepthWidth * kDepthHeight;
+constexpr int64_t kDepthWarningIntervalNs = 2'000'000'000LL;
+
+void WarnInvalidDepthMessage(const std::string &reason)
+{
+    static std::atomic<int64_t> last_warning_ns{0};
+    const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+    int64_t previous = last_warning_ns.load(std::memory_order_relaxed);
+    if (now_ns - previous < kDepthWarningIntervalNs) {
+        return;
+    }
+    if (last_warning_ns.compare_exchange_strong(
+            previous, now_ns, std::memory_order_relaxed)) {
+        std::cerr << "[IOSDK] Rejected invalid depth frame: " << reason << std::endl;
+    }
+}
+}  // namespace
+
 uint32_t crc32_core(uint32_t *ptr, uint32_t len)
 {
     unsigned int xbit = 0;
@@ -254,21 +287,92 @@ void IOSDK::LowStateHandler(const void *message)
 
 void IOSDK::DepthHandler(const void *message)
 {
-    if (!_ctrlComp) return;
+    if (!_ctrlComp || !message) return;
 
     const auto &msg = *static_cast<const sensor_msgs::msg::dds_::PointCloud2_ *>(message);
-    int width = msg.width();
-    int height = msg.height();
-    int data_size = width * height;
+    const std::size_t width = msg.width();
+    const std::size_t height = msg.height();
 
-    if (data_size <= 0) return;
+    if (width == 0 || height == 0 ||
+        width > std::numeric_limits<std::size_t>::max() / height ||
+        width * height != kDepthElementCount) {
+        WarnInvalidDepthMessage(
+            "expected 576 samples (logical 32x18), got " +
+            std::to_string(width) + "x" + std::to_string(height));
+        return;
+    }
+    if (msg.is_bigendian()) {
+        WarnInvalidDepthMessage("big-endian PointCloud2 is not supported");
+        return;
+    }
 
-    std::vector<float> depth(data_size);
-    std::memcpy(depth.data(), msg.data().data(), data_size * sizeof(float));
+    const sensor_msgs::msg::dds_::PointField_ *depth_field = nullptr;
+    for (const auto &field : msg.fields()) {
+        if (field.name() == "z") {
+            depth_field = &field;
+            break;
+        }
+    }
+    if (!depth_field ||
+        depth_field->datatype() !=
+            sensor_msgs::msg::dds_::PointField_Constants::FLOAT32_ ||
+        depth_field->count() != 1) {
+        WarnInvalidDepthMessage("missing scalar FLOAT32 field 'z'");
+        return;
+    }
+
+    constexpr std::size_t float_bytes = sizeof(float);
+    const std::size_t point_step = msg.point_step();
+    const std::size_t row_step = msg.row_step();
+    const std::size_t field_offset = depth_field->offset();
+    if (point_step == 0 || field_offset > point_step ||
+        point_step - field_offset < float_bytes) {
+        WarnInvalidDepthMessage("field 'z' exceeds point_step");
+        return;
+    }
+    if (width > std::numeric_limits<std::size_t>::max() / point_step ||
+        row_step < width * point_step) {
+        WarnInvalidDepthMessage("row_step is smaller than a complete row");
+        return;
+    }
+    if (height > std::numeric_limits<std::size_t>::max() / row_step ||
+        msg.data().size() < height * row_step) {
+        WarnInvalidDepthMessage("PointCloud2 data buffer is truncated");
+        return;
+    }
+
+    std::vector<float> depth;
+    depth.reserve(kDepthElementCount);
+    for (std::size_t row = 0; row < height; ++row) {
+        const std::size_t row_offset = row * row_step;
+        for (std::size_t col = 0; col < width; ++col) {
+            float value = 0.0f;
+            const std::size_t byte_offset =
+                row_offset + col * point_step + field_offset;
+            std::memcpy(&value, msg.data().data() + byte_offset, float_bytes);
+            if (!std::isfinite(value) || value < -1.0e-4f || value > 1.0001f) {
+                WarnInvalidDepthMessage(
+                    "depth values must be finite and normalized to [0, 1]");
+                return;
+            }
+            depth.push_back(std::clamp(value, 0.0f, 1.0f));
+        }
+    }
+
+    const auto &stamp = msg.header().stamp();
+    if (stamp.nanosec() >= 1'000'000'000U) {
+        WarnInvalidDepthMessage("source timestamp has invalid nanoseconds");
+        return;
+    }
+    const int64_t source_timestamp_ns =
+        static_cast<int64_t>(stamp.sec()) * 1'000'000'000LL +
+        static_cast<int64_t>(stamp.nanosec());
 
     {
         std::lock_guard<std::mutex> lock(_ctrlComp->depth_mutex);
         _ctrlComp->depth_image = std::move(depth);
+        _ctrlComp->depth_source_timestamp_ns = source_timestamp_ns;
+        ++_ctrlComp->depth_sequence;
     }
 }
 

@@ -1,13 +1,20 @@
 
 #include <iostream>
 #include "FSM/State_Parkour.h"
+#ifdef HAS_REALSENSE2
+#include "FSM/realsense.h"
+#endif
 
 #include <fstream>
 #include <algorithm>
 #include <nlohmann/json.hpp>
+#include <cerrno>
 #include <cmath>
 #include <chrono>
 #include <ctime>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
 #include <sys/stat.h>
 
 using json = nlohmann::json;
@@ -318,6 +325,14 @@ void State_Parkour::enter()
     _first_run = true;
     // _log_step = 0;
     _depth_history.clear();
+    _latest_depth_image.clear();
+    _last_depth_sequence = 0;
+    _depth_log_write_failed = false;
+    if (_depth_file.is_open()) {
+        _depth_file.flush();
+        _depth_file.close();
+    }
+    _depth_file.clear();
 
     // Open log file with timestamp (saved in project root)
     auto now = std::chrono::system_clock::now();
@@ -408,26 +423,51 @@ void State_Parkour::enter()
     // Start RealSense depth camera
 #ifdef HAS_REALSENSE2
     if (_ctrlComp->realsense && !_ctrlComp->realsense->isRunning()) {
-        _ctrlComp->realsense->start();
-        std::cout << "[Parkour] RealSense camera started." << std::endl;
+        if (!_ctrlComp->realsense->start()) {
+            std::cerr << "[Parkour] Failed to launch RealSense camera worker."
+                      << std::endl;
+        }
     }
 #endif
 
     // Open depth binary log file
     {
-        mkdir("parkour_depth_log", 0755);
+        const std::string depth_dir =
+            std::string(PROJECT_ROOT_DIR) + "/parkour_depth_log";
+        if (mkdir(depth_dir.c_str(), 0755) != 0 && errno != EEXIST) {
+            std::cerr << "[Parkour] Failed to create depth log directory '"
+                      << depth_dir << "': " << std::strerror(errno) << std::endl;
+        }
+
         auto now = std::chrono::system_clock::now();
         auto t = std::chrono::system_clock::to_time_t(now);
-        std::tm tm = *std::localtime(&t);
+        std::tm tm{};
+        localtime_r(&t, &tm);
         char time_str[64];
         std::strftime(time_str, sizeof(time_str), "%Y%m%d_%H%M%S", &tm);
-        std::string depth_path = "parkour_depth_log/depth_" + std::string(time_str) + ".bin";
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now.time_since_epoch()) %
+            1000;
+        std::ostringstream depth_path_builder;
+        depth_path_builder << depth_dir << "/depth_" << time_str << "_"
+                           << std::setfill('0') << std::setw(3)
+                           << milliseconds.count() << ".bin";
+        const std::string depth_path = depth_path_builder.str();
+
         _depth_file.open(depth_path, std::ios::binary | std::ios::trunc);
         if (_depth_file.is_open()) {
             int32_t w = _depth_width, h = _depth_height;
             _depth_file.write(reinterpret_cast<const char*>(&w), sizeof(w));
             _depth_file.write(reinterpret_cast<const char*>(&h), sizeof(h));
-            std::cout << "[Parkour] Depth logging to " << depth_path << std::endl;
+            if (_depth_file.good()) {
+                std::cout << "[Parkour] Depth logging to " << depth_path
+                          << std::endl;
+            } else {
+                _depth_log_write_failed = true;
+                std::cerr << "[Parkour] Failed to write depth log header: "
+                          << depth_path << std::endl;
+            }
         } else {
             std::cerr << "[Parkour] Failed to open depth log file." << std::endl;
         }
@@ -438,20 +478,52 @@ void State_Parkour::enter()
 
 void State_Parkour::run()
 {
-    // Read depth image from shared buffer
+    uint64_t depth_sequence = 0;
+    int64_t depth_source_timestamp_ns = 0;
+    bool has_new_depth = false;
+
+    // Only copy the latest shared snapshot while holding the producer mutex.
     {
         std::lock_guard<std::mutex> lock(_ctrlComp->depth_mutex);
-        if (!_ctrlComp->depth_image.empty()) {
-            _updateDepthBuffer(_ctrlComp->depth_image);
+        if (_ctrlComp->depth_sequence != _last_depth_sequence &&
+            _ctrlComp->depth_image.size() ==
+                static_cast<std::size_t>(_depth_width * _depth_height)) {
+            _latest_depth_image = _ctrlComp->depth_image;
+            depth_sequence = _ctrlComp->depth_sequence;
+            depth_source_timestamp_ns =
+                _ctrlComp->depth_source_timestamp_ns;
+            has_new_depth = true;
+        }
+    }
 
-            // Save depth frame to bin file
-            if (_depth_file.is_open()) {
-                auto now = std::chrono::system_clock::now();
-                double ts = std::chrono::duration<double>(
-                    now.time_since_epoch()).count();
-                _depth_file.write(reinterpret_cast<const char*>(&ts), sizeof(ts));
-                _depth_file.write(reinterpret_cast<const char*>(_ctrlComp->depth_image.data()),
-                                   _ctrlComp->depth_image.size() * sizeof(float));
+    if (has_new_depth) {
+        _last_depth_sequence = depth_sequence;
+        _updateDepthBuffer(_latest_depth_image);
+
+        // Keep the existing v1 layout:
+        // [int32 width][int32 height] + N * [double timestamp][576 float32].
+        if (_depth_file.is_open() && !_depth_log_write_failed) {
+            double timestamp_seconds = 0.0;
+            if (depth_source_timestamp_ns != 0) {
+                timestamp_seconds =
+                    static_cast<double>(depth_source_timestamp_ns) * 1.0e-9;
+            } else {
+                timestamp_seconds = std::chrono::duration<double>(
+                                        std::chrono::system_clock::now()
+                                            .time_since_epoch())
+                                        .count();
+            }
+            _depth_file.write(
+                reinterpret_cast<const char*>(&timestamp_seconds),
+                sizeof(timestamp_seconds));
+            _depth_file.write(
+                reinterpret_cast<const char*>(_latest_depth_image.data()),
+                _latest_depth_image.size() * sizeof(float));
+            if (!_depth_file.good()) {
+                _depth_log_write_failed = true;
+                std::cerr << "[Parkour] Depth log write failed; "
+                             "further frames will not be written."
+                          << std::endl;
             }
         }
     }
@@ -480,17 +552,26 @@ void State_Parkour::exit()
 {
     // Stop RealSense depth camera
 #ifdef HAS_REALSENSE2
-    if (_ctrlComp->realsense && _ctrlComp->realsense->isRunning()) {
+    if (_ctrlComp->realsense) {
         _ctrlComp->realsense->stop();
-        std::cout << "[Parkour] RealSense camera stopped." << std::endl;
+        std::cout << "[Parkour] RealSense camera worker stopped." << std::endl;
     }
 #endif
 
     // Close depth binary log file
     if (_depth_file.is_open()) {
+        _depth_file.flush();
+        const bool flush_ok = _depth_file.good();
         _depth_file.close();
-        std::cout << "[Parkour] Depth log file closed." << std::endl;
+        const bool close_ok = !_depth_file.fail();
+        if (flush_ok && close_ok && !_depth_log_write_failed) {
+            std::cout << "[Parkour] Depth log file closed." << std::endl;
+        } else {
+            std::cerr << "[Parkour] Depth log file closed with write errors."
+                      << std::endl;
+        }
     }
+    _depth_file.clear();
 
     // if (_log_file.is_open()) {
     //     _log_file.close();

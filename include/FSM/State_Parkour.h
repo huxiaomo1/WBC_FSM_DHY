@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
+#include <cstdint>
 #include <deque>
 #include <fstream>
 
@@ -99,6 +100,7 @@ private:
 
     // --- 深度相机 ---
     std::vector<float> _latest_depth_image;  // 32x18 = 576
+    uint64_t _last_depth_sequence = 0;
 
     // --- 模型路径 ---
     std::string _actor_model_path;
@@ -108,6 +110,7 @@ private:
     // std::ofstream _log_file;
     // int _log_step = 0;
     std::ofstream _depth_file;  // 深度数据 bin 文件
+    bool _depth_log_write_failed = false;
 
     // --- 私有方法 ---
     void _loadPolicies();

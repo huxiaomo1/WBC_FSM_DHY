@@ -7,6 +7,7 @@
 #include "interface/CmdPanel.h"
 #include <string>
 #include <iostream>
+#include <cstdint>
 #include <vector>
 #include <mutex>
 
@@ -35,6 +36,10 @@ public:
 
     // Depth image buffer (32x18 = 576 floats per frame)
     std::vector<float> depth_image;
+    // Monotonically increasing generation and producer timestamp for depth_image.
+    // These fields are protected by depth_mutex together with depth_image.
+    uint64_t depth_sequence = 0;
+    int64_t depth_source_timestamp_ns = 0;
     std::mutex depth_mutex;
 
     // RealSense camera (owned by main, started/stopped by Parkour state)

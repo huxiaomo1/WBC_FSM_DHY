@@ -48,9 +48,11 @@ onnxruntime-linux-x64-1.22.0/
 onnxruntime-linux-aarch64-1.22.0/
 *.tgz
 
-# Unitree SDK and Mujoco simulation
+# Unitree SDK (provided separately)
 unitree_sdk2/
-unitree_mujoco/
+
+# MuJoCo runtime-generated log
+unitree_mujoco/simulate_python/MUJOCO_LOG.TXT
 
 # Model files (optional - uncomment if models are too large)
 # model/**/*.onnx

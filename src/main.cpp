@@ -55,7 +55,9 @@ int main(int argc, char **argv) {
     CtrlPlatform ctrlPlat;
 
     ioInter = new IOSDK();
-    ctrlPlat = CtrlPlatform::REALROBOT;
+    // The current executable is configured for MuJoCo/DDS. A physical
+    // RealSense is an explicit opt-in build and must not be opened in sim.
+    ctrlPlat = CtrlPlatform::MUJOCO;
 
     CtrlComponents *ctrlComp = new CtrlComponents(ioInter);
     dynamic_cast<IOSDK*>(ioInter)->setCtrlComp(ctrlComp);
